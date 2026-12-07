@@ -1,0 +1,177 @@
+# Publishes the add-on catalogue of CreativeERP on GitHub Pages (step 25.2 of CreativeERP, docs/dev/addons.md "The catalogue
+# and the Store tab"): takes the .nupkg assets of the GitHub releases of the repositories named in catalogue.json, signs the
+# unsigned ones of this repository with the CreativeERP certificate in Azure Key Vault (OIDC, no secret stored) and writes them
+# back to their release, countersigns the packages other publishers signed with the store's repository countersignature
+# (step 25.5; a package countersigned before is kept as published, so its hash stays), writes index.json, signs it
+# (index.json.p7s), signs the revocation list (revocations.zip) when catalogue.json revokes anything, checks every signature
+# and deploys index.json, index.json.p7s, revocations.zip, key-changes/ and packages/ to GitHub Pages. Nothing else of the
+# repository is published. Step 25.6: a package that is new here (one of this repository before it is signed, one of
+# another publisher before it is countersigned) is first checked with the kit's validator creativeerp-addon-validate
+# against nuget.org's advisories; an error stops the catalogue, the reports go to the run's summary. A kit without the
+# validator (before 0.25.6) skips the check with a note.
+# Secrets: KIT_FEED_TOKEN (classic token, read:packages: the signing tool comes from the organisation's package feed),
+# optional RELEASES_TOKEN (read access to the releases of other repositories named in catalogue.json).
+# Variables: AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_SUBSCRIPTION_ID, KEY_VAULT_URL, SIGNING_CERTIFICATE, optional SIGNING_THUMBPRINT (SHA-256 or SHA-1),
+# optional CATALOGUE_URL (the Pages address the countersignature names; default https://<owner>.github.io/<repository>/).
+# The federated credential of the app registration names the branch main of this repository (GitHub's immutable subject
+# repo:<owner>@<owner ID>/<repository>@<repository ID>:ref:refs/heads/main, see README.md), so the signing job runs on main only: a push, Run workflow on main, or the daily schedule (which also picks up new releases).
+name: Publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "23 4 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  KIT_FEED_USER: ${{ github.actor }}
+  KIT_FEED_TOKEN: ${{ secrets.KIT_FEED_TOKEN }}
+  TIMESTAMPER: http://timestamp.digicert.com
+
+jobs:
+  build:
+    name: Sign and build the catalogue
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the token of the kit feed
+        if: env.KIT_FEED_TOKEN == ''
+        run: |
+          echo "::error::Repository secret KIT_FEED_TOKEN is missing: the signing tool of CreativeERP comes from the organisation's package feed."
+          exit 1
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Signing tool and validator of the kit
+        run: |
+          kit=$(jq -r '.kitVersion' catalogue.json)
+          dotnet tool install CreativeERP.AddOns.Sign --version "$kit" --tool-path .tools
+          if ! dotnet tool install CreativeERP.AddOns.Validate --version "$kit" --tool-path .tools; then
+            echo "::notice::The kit $kit has no validator (it comes with 0.25.6); new packages are not validated."
+          fi
+
+      - name: Download the packages of the releases
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
+        run: |
+          mkdir -p downloads
+          for repository in $(jq -r '.releases[]' catalogue.json); do
+            for tag in $(gh release list --repo "$repository" --limit 200 --exclude-drafts --json tagName --jq '.[].tagName'); do
+              target="downloads/$repository/$tag"
+              mkdir -p "$target"
+              if ! gh release download "$tag" --repo "$repository" --pattern '*.nupkg' --dir "$target"; then
+                echo "::notice::Release $tag of $repository holds no .nupkg."
+              fi
+            done
+          done
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign the packages and the index
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY_VAULT_URL: ${{ vars.KEY_VAULT_URL }}
+          SIGNING_CERTIFICATE: ${{ vars.SIGNING_CERTIFICATE }}
+          SIGNING_THUMBPRINT: ${{ vars.SIGNING_THUMBPRINT }}
+          CATALOGUE_URL: ${{ vars.CATALOGUE_URL }}
+        run: |
+          KEY_VAULT_ACCESS_TOKEN=$(az account get-access-token --resource https://vault.azure.net --query accessToken -o tsv)
+          echo "::add-mask::$KEY_VAULT_ACCESS_TOKEN"
+          export KEY_VAULT_ACCESS_TOKEN
+          thumbprint=()
+          if [ -n "$SIGNING_THUMBPRINT" ]; then thumbprint=(--thumbprint "$SIGNING_THUMBPRINT"); fi
+          if [ -z "$CATALOGUE_URL" ]; then CATALOGUE_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"; fi
+          mkdir -p site/packages previous
+          while IFS= read -r -d '' file; do
+            relative="${file#downloads/}"
+            repository=$(echo "$relative" | cut -d/ -f1-2)
+            tag=$(echo "$relative" | cut -d/ -f3)
+            name=$(basename "$file")
+            if [ -e "site/packages/$name" ]; then
+              echo "::error::$name is an asset of two releases; each package version belongs to one release."
+              exit 1
+            fi
+            before=$(sha256sum "$file" | cut -d' ' -f1)
+            if [ "$repository" = "$GITHUB_REPOSITORY" ]; then
+              # Signs a package of this repository once and writes it back to its release; a signed one is only checked.
+              # An unsigned one is validated first, as the store checks every package it publishes
+              if [ -x .tools/creativeerp-addon-validate ] && ! .tools/creativeerp-addon-sign verify "$file" > /dev/null 2>&1; then
+                .tools/creativeerp-addon-validate "$file" --unsigned-ok --advisories online --report "$RUNNER_TEMP/validation.md"
+                cat "$RUNNER_TEMP/validation.md" >> "$GITHUB_STEP_SUMMARY"
+              fi
+              .tools/creativeerp-addon-sign sign "$file" --skip-signed --key-vault-url "$KEY_VAULT_URL" --certificate "$SIGNING_CERTIFICATE" --timestamper "$TIMESTAMPER" "${thumbprint[@]}"
+              if [ "$(sha256sum "$file" | cut -d' ' -f1)" != "$before" ]; then
+                gh release upload "$tag" "$file" --repo "$repository" --clobber
+              fi
+            else
+              # Packages of other repositories are signed by their own CI (an unsigned one stops the catalogue); a package of
+              # another publisher gets the store's countersignature here, kept from the last publication when unchanged
+              .tools/creativeerp-addon-sign verify "$file"
+              curl -fsS -o "previous/$name" "${CATALOGUE_URL%/}/packages/$name" || rm -f "previous/$name"
+              if [ -x .tools/creativeerp-addon-validate ] && [ ! -e "previous/$name" ]; then
+                .tools/creativeerp-addon-validate "$file" --advisories online --report "$RUNNER_TEMP/validation.md"
+                cat "$RUNNER_TEMP/validation.md" >> "$GITHUB_STEP_SUMMARY"
+              fi
+              .tools/creativeerp-addon-sign countersign "$file" --catalogue "$CATALOGUE_URL" --previous "previous/$name" --key-vault-url "$KEY_VAULT_URL" --certificate "$SIGNING_CERTIFICATE" --timestamper "$TIMESTAMPER"
+            fi
+            cp "$file" "site/packages/$name"
+          done < <(find downloads -name '*.nupkg' -print0 | sort -z)
+          .tools/creativeerp-addon-sign catalogue site --description catalogue.json --output site/index.json
+          .tools/creativeerp-addon-sign sign-file site/index.json --key-vault-url "$KEY_VAULT_URL" --certificate "$SIGNING_CERTIFICATE" --timestamper "$TIMESTAMPER" "${thumbprint[@]}"
+          .tools/creativeerp-addon-sign verify-file site/index.json "${thumbprint[@]}"
+          if [ -f site/revocations.json ]; then
+            # The revocations as a signed file of their own, which production systems import (they read no catalogue)
+            .tools/creativeerp-addon-sign sign-document site/revocations.json --output site/revocations.zip --key-vault-url "$KEY_VAULT_URL" --certificate "$SIGNING_CERTIFICATE" --timestamper "$TIMESTAMPER" "${thumbprint[@]}"
+            .tools/creativeerp-addon-sign verify-document site/revocations.zip "${thumbprint[@]}"
+            rm site/revocations.json
+          fi
+          if [ -d key-changes ]; then
+            mkdir -p site/key-changes
+            for change in key-changes/*.zip; do
+              [ -e "$change" ] || continue
+              .tools/creativeerp-addon-sign verify-key-change "$change"
+              cp "$change" site/key-changes/
+            done
+          fi
+          touch site/.nojekyll
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
