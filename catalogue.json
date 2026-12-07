@@ -1,0 +1,49 @@
+{
+  "name": "CreativeERP add-ons",
+  "kitVersion": "0.25.8",
+  "publisher": {
+    "name": "CreativeERP",
+    "thumbprint": "6A60C9618EDE0CA24ED136A30DC53D3B5FA79B59FF0C8CCE227F1BCF9497B67C"
+  },
+  "releases": [
+    "creativeerp/creativeerp-catalogue"
+  ],
+  "addOns": {
+    "BAMBULAB": {
+      "titles": {
+        "en": "Bambu Lab printer status",
+        "de": "Druckerstatus von Bambu Lab"
+      },
+      "descriptions": {
+        "en": "Reads the status of Bambu Lab printers over their local MQTT interface (LAN mode with the access code): state, job, progress, temperatures, errors and what the AMS has loaded. Read-only: it never starts, pauses or changes anything on the printer.",
+        "de": "Liest den Status von Bambu-Lab-Druckern über ihre lokale MQTT-Schnittstelle (LAN-Modus mit dem Zugangscode): Zustand, Auftrag, Fortschritt, Temperaturen, Fehler und was das AMS geladen hat. Nur lesend: Es startet, pausiert oder ändert nichts am Drucker."
+      },
+      "categories": [ "Machines", "3D printing" ],
+      "versions": {
+        "1.2.0": {
+          "releaseNotes": "First version in the catalogue: printer state, job, progress, temperatures, HMS and print errors and the AMS trays as slots."
+        }
+      }
+    },
+    "SAMPLE": {
+      "titles": {
+        "en": "Sample add-on with own tables",
+        "de": "Beispiel-Add-on mit eigenen Tabellen"
+      },
+      "descriptions": {
+        "en": "A sample of the add-on kit: a database schema of its own with a customizing table of note categories, which is also a check table, and a customizing package that delivers two categories.",
+        "de": "Ein Beispiel des Add-on-Kits: ein eigenes Datenbankschema mit einer Customizing-Tabelle von Notizkategorien, die auch eine Prüftabelle ist, und ein Customizing-Paket, das zwei Kategorien liefert."
+      },
+      "categories": [ "Samples" ],
+      "versions": {
+        "1.1.0": {
+          "releaseNotes": "First version in the catalogue."
+        }
+      }
+    }
+  },
+  "revoked": [],
+  "revokedCertificates": [],
+  "revokedPackages": [],
+  "keyChanges": []
+}
