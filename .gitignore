@@ -3,3 +3,9 @@ downloads/
 .tools/
 *.pfx
 .vs/
+# Written by store-sync.cs in the workflow's workspace, never committed
+catalogue.merged.json
+store-state/
+key-changes/store-*.zip
+previous/
+private/
