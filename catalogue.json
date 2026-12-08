@@ -1,6 +1,6 @@
 {
   "name": "CreativeERP add-ons",
-  "kitVersion": "0.26.5",
+  "kitVersion": "0.27.7",
   "publisher": {
     "name": "CreativeERP",
     "thumbprint": "6A60C9618EDE0CA24ED136A30DC53D3B5FA79B59FF0C8CCE227F1BCF9497B67C"
@@ -18,7 +18,10 @@
         "en": "Reads the status of Bambu Lab printers over their local MQTT interface (LAN mode with the access code): state, job, progress, temperatures, errors and what the AMS has loaded. Read-only: it never starts, pauses or changes anything on the printer.",
         "de": "Liest den Status von Bambu-Lab-Druckern über ihre lokale MQTT-Schnittstelle (LAN-Modus mit dem Zugangscode): Zustand, Auftrag, Fortschritt, Temperaturen, Fehler und was das AMS geladen hat. Nur lesend: Es startet, pausiert oder ändert nichts am Drucker."
       },
-      "categories": [ "Machines", "3D printing" ],
+      "categories": [
+        "Machines",
+        "3D printing"
+      ],
       "versions": {
         "1.2.0": {
           "releaseNotes": "First version in the catalogue: printer state, job, progress, temperatures, HMS and print errors and the AMS trays as slots."
@@ -37,13 +40,36 @@
         "en": "A sample of the add-on kit: a database schema of its own with a customizing table of note categories, which is also a check table, and a customizing package that delivers two categories.",
         "de": "Ein Beispiel des Add-on-Kits: ein eigenes Datenbankschema mit einer Customizing-Tabelle von Notizkategorien, die auch eine Prüftabelle ist, und ein Customizing-Paket, das zwei Kategorien liefert."
       },
-      "categories": [ "Samples" ],
+      "categories": [
+        "Samples"
+      ],
       "versions": {
         "1.1.0": {
           "releaseNotes": "First version in the catalogue."
         },
         "1.1.1": {
           "releaseNotes": "For CreativeERP 0.26.5 and later on .NET 11 (lib/net11.0). Same functions as 1.1.0, which stays offered to CreativeERP 0.25.x."
+        },
+        "1.2.0": {
+          "releaseNotes": "For CreativeERP 0.27.7 and later: the customizing package delivers a third note category only where the test country package XX is active, to show how add-ons deliver rows into country packages; a summary of the categories needs the licence feature SUMMARY."
+        }
+      }
+    },
+    "AMAZON-BUSINESS": {
+      "titles": {
+        "en": "Amazon Business ordering",
+        "de": "Bestellen bei Amazon Business"
+      },
+      "descriptions": {
+        "en": "Places purchase orders of CreativeERP through the Ordering API of Amazon Business, reads their state and tracking again and fetches invoices and credit memos as PDFs through the Document API, proposed as supplier invoices (never posted automatically). Needs Amazon's approval for the Ordering API and a private app of the company in Amazon's Solution Provider Portal; a simulator for tests before the approval comes with the source.",
+        "de": "Sendet Bestellungen von CreativeERP über die Ordering API von Amazon Business, liest ihren Status und die Sendungsverfolgung zurück und holt Rechnungen und Gutschriften als PDF über die Document API, vorgeschlagen als Lieferantenrechnungen (nie automatisch gebucht). Braucht Amazons Freigabe für die Ordering API und eine private App des Unternehmens im Solution Provider Portal von Amazon; ein Simulator für Tests vor der Freigabe liegt dem Quelltext bei."
+      },
+      "categories": [
+        "Purchasing"
+      ],
+      "versions": {
+        "1.0.0": {
+          "releaseNotes": "First version, for CreativeERP 0.27.7 and later: ordering through the connection type Supplier web shop with OAuth authorization, splits and refusals per line, state and tracking, invoices and credit memos from the Document API."
         }
       }
     }
