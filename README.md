@@ -37,6 +37,7 @@ and licences (step 25.5)".
   `revocations.zip` with `sign-document` and checks it with `verify-document`, checks the key changes with
   `verify-key-change` and deploys the site to GitHub Pages.
 - `nuget.config`: the signing tool and the validator come from the organisation's package feed on GitHub Packages.
+- `store-sync.cs`: brings the add-ons of CreativeERP's add-on store into the catalogue (see *The add-on store* below).
 
 ## Adding a version
 
@@ -100,3 +101,27 @@ kit beside the tool), which reads a package without loading or running any of it
   publishers; the old key stays trusted for signatures made before `--old-key-ends`.
 - **Licences** are issued by the add-on's publisher, not by the catalogue: `creativeerp-addon-sign licence <licence ID> --add-on
   <KEY> --installation <installation ID> --licensee <name> --features <A,B> --valid-until <date>` with the publisher's key.
+
+## The add-on store
+
+The workflow also publishes the add-ons of CreativeERP's add-on store, where other publishers upload their signed packages
+(repository `creativeerp/creativeerp-store`, its `deploy/catalogue/README.md`). The store holds no signing key; this
+workflow signs as before.
+
+- **Before signing**, `store-sync.cs` (a .NET file-based app with only the base library) signs in to the store with the
+  job's OIDC token, fetches the store's published add-ons, revocations and key changes, and merges them into
+  `catalogue.merged.json`, from which the index is built. The store's packages are countersigned like those of other
+  publishers.
+- **Private versions**: per account the store names, the workflow builds and signs an index of its own, and it signs the
+  installation ID takeover statements the store asks for. These go back to the store, which serves them at its own
+  `/catalogue/` address to installations with a store token. None of them reaches GitHub Pages.
+- **After deploying**, the workflow reports to the store which of its versions the catalogue lists.
+- The store asks for a run with a `repository_dispatch` of the type `store-changed`; the daily schedule picks up the rest.
+- **Variables**: `STORE_URL` (the store's https address) and `STORE_AUDIENCE` (the audience the store expects). No secret is
+  needed: the store accepts the OIDC token of this repository's branch `main`, and the Azure login does not change.
+- **Without `STORE_URL`** the workflow builds exactly the catalogue it built before: `catalogue.merged.json` equals
+  `catalogue.json`, and the store's steps are skipped. Set it only once the store answers: from then on a run that cannot
+  reach the store stops before signing, and GitHub Pages keeps serving the last catalogue.
+- A key described in `catalogue.json` and also published in the store stops the run: each key belongs to one place.
+- `.gitignore` lists what `store-sync.cs` writes in the workspace (`catalogue.merged.json`, `store-state/`, `private/`,
+  `previous/`, `key-changes/store-*.zip`).

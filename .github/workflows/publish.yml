@@ -1,3 +1,16 @@
+# The catalogue workflow of CreativeERP's template (tools/catalogue of CreativeERP) with the add-on store (S3 of the store,
+# deploy/catalogue/README.md of the store's repository): before signing, store-sync.cs fetches the store's published add-ons,
+# revocations and key changes with this workflow's OIDC token (no secret) and merges them into catalogue.merged.json; the
+# store's packages are countersigned like other publishers' packages; after deploying, it reports to the store what the
+# catalogue lists. The store asks for a run with a repository_dispatch store-changed after every change.
+# Variables of the store: STORE_URL (the store's https address; empty: the catalogue holds no store add-ons) and
+# STORE_AUDIENCE (the store's Catalogue:Audience).
+# S4 of the store: fetch also writes private/ (each account's private versions and the takeover statements of §7.1); the
+# signing step countersigns the private packages, builds one index per such account (the public packages and its private
+# ones) with the same key and signs the takeover statements; "Indexes and statements to the store" then gives the store every
+# index, the package files it does not hold and the signatures, so it serves them at <STORE_URL>/catalogue/ to installations
+# with a store token. Nothing of private/ goes to GitHub Pages.
+#
 # Publishes the add-on catalogue of CreativeERP on GitHub Pages (step 25.2 of CreativeERP, docs/dev/addons.md "The catalogue
 # and the Store tab"): takes the .nupkg assets of the GitHub releases of the repositories named in catalogue.json, signs the
 # unsigned ones of this repository with the CreativeERP certificate in Azure Key Vault (OIDC, no secret stored) and writes them
@@ -21,6 +34,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  repository_dispatch:
+    types: [store-changed]
   schedule:
     - cron: "23 4 * * *"
 
@@ -67,6 +82,12 @@ jobs:
             echo "::notice::The kit $kit has no validator (it comes with 0.25.6); new packages are not validated."
           fi
 
+      - name: Add-ons of the store
+        env:
+          STORE_URL: ${{ vars.STORE_URL }}
+          STORE_AUDIENCE: ${{ vars.STORE_AUDIENCE }}
+        run: dotnet run --file store-sync.cs -- fetch --description catalogue.json --output catalogue.merged.json --downloads downloads --key-changes key-changes --state store-state --private private
+
       - name: Download the packages of the releases
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
@@ -95,6 +116,7 @@ jobs:
           SIGNING_CERTIFICATE: ${{ vars.SIGNING_CERTIFICATE }}
           SIGNING_THUMBPRINT: ${{ vars.SIGNING_THUMBPRINT }}
           CATALOGUE_URL: ${{ vars.CATALOGUE_URL }}
+          STORE_URL: ${{ vars.STORE_URL }}
         run: |
           KEY_VAULT_ACCESS_TOKEN=$(az account get-access-token --resource https://vault.azure.net --query accessToken -o tsv)
           echo "::add-mask::$KEY_VAULT_ACCESS_TOKEN"
@@ -137,7 +159,7 @@ jobs:
             fi
             cp "$file" "site/packages/$name"
           done < <(find downloads -name '*.nupkg' -print0 | sort -z)
-          .tools/creativeerp-addon-sign catalogue site --description catalogue.json --output site/index.json
+          .tools/creativeerp-addon-sign catalogue site --description catalogue.merged.json --output site/index.json
           .tools/creativeerp-addon-sign sign-file site/index.json --key-vault-url "$KEY_VAULT_URL" --certificate "$SIGNING_CERTIFICATE" --timestamper "$TIMESTAMPER" "${thumbprint[@]}"
           .tools/creativeerp-addon-sign verify-file site/index.json "${thumbprint[@]}"
           if [ -f site/revocations.json ]; then
@@ -155,6 +177,47 @@ jobs:
             done
           fi
           touch site/.nojekyll
+          if [ -n "$STORE_URL" ] && [ -d private ]; then
+            # Private versions of the store: countersigned like other publishers' packages (a package published before keeps
+            # its hash) for the store's own catalogue address, which serves them to the accounts named
+            store_catalogue="${STORE_URL%/}/catalogue/"
+            mkdir -p private/signed private/previous
+            while IFS= read -r -d '' file; do
+              name=$(basename "$file")
+              .tools/creativeerp-addon-sign verify "$file"
+              if [ -x .tools/creativeerp-addon-validate ] && [ ! -e "private/previous/$name" ]; then
+                .tools/creativeerp-addon-validate "$file" --advisories online --report "$RUNNER_TEMP/validation.md"
+                cat "$RUNNER_TEMP/validation.md" >> "$GITHUB_STEP_SUMMARY"
+              fi
+              .tools/creativeerp-addon-sign countersign "$file" --catalogue "$store_catalogue" --previous "private/previous/$name" --key-vault-url "$KEY_VAULT_URL" --certificate "$SIGNING_CERTIFICATE" --timestamper "$TIMESTAMPER"
+              cp "$file" "private/signed/$name"
+            done < <(find private/packages -name '*.nupkg' -print0 2>/dev/null | sort -z)
+            # One index per account with private versions: the public packages and the account's own, signed with the same key
+            for folder in private/accounts/*; do
+              [ -f "$folder/catalogue.json" ] || continue
+              mkdir -p "$folder/site/packages"
+              find site/packages -maxdepth 1 -name '*.nupkg' -exec cp {} "$folder/site/packages/" \;
+              while IFS= read -r name; do
+                [ -n "$name" ] && cp "private/signed/$name" "$folder/site/packages/$name"
+              done < "$folder/packages.txt"
+              .tools/creativeerp-addon-sign catalogue "$folder/site" --description "$folder/catalogue.json" --output "$folder/site/index.json"
+              .tools/creativeerp-addon-sign sign-file "$folder/site/index.json" --key-vault-url "$KEY_VAULT_URL" --certificate "$SIGNING_CERTIFICATE" --timestamper "$TIMESTAMPER" "${thumbprint[@]}"
+              .tools/creativeerp-addon-sign verify-file "$folder/site/index.json" "${thumbprint[@]}"
+            done
+            # Takeover statements of installation IDs (§7.1): signed with the same key; the store packs them as takeover.zip
+            for statement in private/takeovers/*.json; do
+              [ -e "$statement" ] || continue
+              .tools/creativeerp-addon-sign sign-file "$statement" --key-vault-url "$KEY_VAULT_URL" --certificate "$SIGNING_CERTIFICATE" --timestamper "$TIMESTAMPER" "${thumbprint[@]}"
+              .tools/creativeerp-addon-sign verify-file "$statement" "${thumbprint[@]}"
+            done
+          fi
+
+      - name: Indexes and statements to the store
+        if: vars.STORE_URL != ''
+        env:
+          STORE_URL: ${{ vars.STORE_URL }}
+          STORE_AUDIENCE: ${{ vars.STORE_AUDIENCE }}
+        run: dotnet run --file store-sync.cs -- upload --site site --private private
 
       - uses: actions/configure-pages@v6
 
@@ -162,11 +225,22 @@ jobs:
         with:
           path: site
 
+      - name: Keep what the store is told
+        if: vars.STORE_URL != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: store-report
+          path: |
+            site/index.json
+            store-state/versions.json
+          retention-days: 1
+
   deploy:
     name: Deploy to GitHub Pages
     needs: build
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
@@ -175,3 +249,28 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v5
+
+      # Tells the store which of its versions the catalogue now lists, with the hashes of the countersigned packages
+      - if: vars.STORE_URL != ''
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: store-sync.cs
+          sparse-checkout-cone-mode: false
+
+      - if: vars.STORE_URL != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: store-report
+
+      - if: vars.STORE_URL != ''
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Report to the store
+        if: vars.STORE_URL != ''
+        env:
+          STORE_URL: ${{ vars.STORE_URL }}
+          STORE_AUDIENCE: ${{ vars.STORE_AUDIENCE }}
+          CATALOGUE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: dotnet run --file store-sync.cs -- report --index site/index.json --state store-state --catalogue-url "$CATALOGUE_URL"
