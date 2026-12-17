@@ -1,6 +1,6 @@
 {
   "name": "CreativeERP add-ons",
-  "kitVersion": "0.27.7",
+  "kitVersion": "0.28.10",
   "publisher": {
     "name": "CreativeERP",
     "thumbprint": "6A60C9618EDE0CA24ED136A30DC53D3B5FA79B59FF0C8CCE227F1BCF9497B67C"
@@ -15,8 +15,8 @@
         "de": "Druckerstatus von Bambu Lab"
       },
       "descriptions": {
-        "en": "Reads the status of Bambu Lab printers over their local MQTT interface (LAN mode with the access code): state, job, progress, temperatures, errors and what the AMS has loaded. Read-only: it never starts, pauses or changes anything on the printer.",
-        "de": "Liest den Status von Bambu-Lab-Druckern über ihre lokale MQTT-Schnittstelle (LAN-Modus mit dem Zugangscode): Zustand, Auftrag, Fortschritt, Temperaturen, Fehler und was das AMS geladen hat. Nur lesend: Es startet, pausiert oder ändert nichts am Drucker."
+        "en": "Reads the status of Bambu Lab printers over their local MQTT interface (LAN mode with the access code): state, job, progress, temperatures, errors and what the AMS has loaded. From version 1.3.0 it also sends files and starts, pauses, resumes and stops jobs where the work center allows it, each asked by a person.",
+        "de": "Liest den Status von Bambu-Lab-Druckern über ihre lokale MQTT-Schnittstelle (LAN-Modus mit dem Zugangscode): Zustand, Auftrag, Fortschritt, Temperaturen, Fehler und was das AMS geladen hat. Ab Version 1.3.0 sendet es auch Dateien und startet, pausiert, setzt fort und stoppt Aufträge, wo der Arbeitsplatz es erlaubt, jeweils von einer Person angestoßen."
       },
       "categories": [
         "Machines",
@@ -28,6 +28,9 @@
         },
         "1.2.1": {
           "releaseNotes": "For CreativeERP 0.26.5 and later on .NET 11 (lib/net11.0). Same functions as 1.2.0, which stays offered to CreativeERP 0.25.x."
+        },
+        "1.3.0": {
+          "releaseNotes": "For CreativeERP 0.28.10 and later: sends files to the printer over FTPS and starts, pauses, resumes and stops jobs where the work center allows it, each asked by a person (step 28.6). Printers with the authorization firmware need Developer Mode in LAN Only mode for the commands."
         }
       }
     },
