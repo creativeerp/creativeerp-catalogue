@@ -1,0 +1,141 @@
+# Signs what CreativeERP's own account publishes through the add-on store (step P1 of the store, decisions P-1 and P-2;
+# deploy/catalogue/README.md of the store's repository, "Signing for the store"): CreativeERP's own add-ons go through the
+# store like any publisher's, signed with the CreativeERP certificate in Azure Key Vault, which never leaves it. A person
+# puts the unsigned packages into a DRAFT release of this repository and runs this workflow on it; it validates and signs
+# them and writes them back to the draft release, from where the person takes them to the store's website. The workflow
+# Publish leaves draft releases out, so nothing of a draft reaches the catalogue from here: the packages come back from
+# the store, and a package signed by the catalogue's own key needs no countersignature.
+# The same run signs the proof of possession the store asks for when the certificate is registered in the account: the
+# file challenge-<…>.txt downloaded from the store, attached to the draft release, comes back as challenge-<…>.txt.p7s.
+# Only a file of exactly that shape is signed, so no other document gets a signature of this key here.
+# Secrets and variables: those of the workflow Publish (KIT_FEED_TOKEN; AZURE_TENANT_ID, AZURE_CLIENT_ID,
+# AZURE_SUBSCRIPTION_ID, KEY_VAULT_URL, SIGNING_CERTIFICATE, optional SIGNING_THUMBPRINT). Nothing is added, and nothing
+# changes in Azure: the federated credential names the branch main, so this workflow signs on main only.
+name: Sign for the store
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Tag of a draft release: its unsigned .nupkg files and its challenge-….txt are signed"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sign-for-store
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  KIT_FEED_USER: ${{ github.actor }}
+  KIT_FEED_TOKEN: ${{ secrets.KIT_FEED_TOKEN }}
+  TIMESTAMPER: http://timestamp.digicert.com
+
+jobs:
+  sign:
+    name: Sign the files of a draft release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the token of the kit feed
+        if: env.KIT_FEED_TOKEN == ''
+        run: |
+          echo "::error::Repository secret KIT_FEED_TOKEN is missing: the signing tool of CreativeERP comes from the organisation's package feed."
+          exit 1
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Signing tool and validator of the kit
+        run: |
+          kit=$(jq -r '.kitVersion' catalogue.json)
+          dotnet tool install CreativeERP.AddOns.Sign --version "$kit" --tool-path .tools
+          dotnet tool install CreativeERP.AddOns.Validate --version "$kit" --tool-path .tools
+
+      - name: The files of the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          draft=$(gh release view "$RELEASE" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')
+          if [ "$draft" != "true" ]; then
+            echo "::error::$RELEASE is not a draft release. Packages for the store belong into a draft: the workflow Publish puts the packages of a published release into the catalogue itself."
+            exit 1
+          fi
+          mkdir -p work
+          gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" --dir work --pattern '*.nupkg' --pattern 'challenge-*.txt'
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          KEY_VAULT_URL: ${{ vars.KEY_VAULT_URL }}
+          SIGNING_CERTIFICATE: ${{ vars.SIGNING_CERTIFICATE }}
+          SIGNING_THUMBPRINT: ${{ vars.SIGNING_THUMBPRINT }}
+        run: |
+          KEY_VAULT_ACCESS_TOKEN=$(az account get-access-token --resource https://vault.azure.net --query accessToken -o tsv)
+          echo "::add-mask::$KEY_VAULT_ACCESS_TOKEN"
+          export KEY_VAULT_ACCESS_TOKEN
+          thumbprint=()
+          if [ -n "$SIGNING_THUMBPRINT" ]; then thumbprint=(--thumbprint "$SIGNING_THUMBPRINT"); fi
+          signer=(--key-vault-url "$KEY_VAULT_URL" --certificate "$SIGNING_CERTIFICATE" --timestamper "$TIMESTAMPER")
+          {
+            echo "## Signed for the store: $RELEASE"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Packages: an unsigned one is validated as the store validates an upload (--strict), signed and written back;
+          # a signed one is left as it is
+          for file in work/*.nupkg; do
+            [ -e "$file" ] || continue
+            name=$(basename "$file")
+            before=$(sha256sum "$file" | cut -d' ' -f1)
+            if ! .tools/creativeerp-addon-sign verify "$file" > /dev/null 2>&1; then
+              .tools/creativeerp-addon-validate "$file" --unsigned-ok --strict --advisories online --report "$RUNNER_TEMP/validation.md"
+              cat "$RUNNER_TEMP/validation.md" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            .tools/creativeerp-addon-sign sign "$file" --skip-signed "${signer[@]}" "${thumbprint[@]}"
+            .tools/creativeerp-addon-sign verify "$file"
+            after=$(sha256sum "$file" | cut -d' ' -f1)
+            if [ "$after" != "$before" ]; then
+              gh release upload "$RELEASE" "$file" --repo "$GITHUB_REPOSITORY" --clobber
+              echo "- \`$name\`: signed, SHA-256 \`$after\`" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- \`$name\`: signed already, left as it is" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+          # Proofs of possession: exactly the five lines the store writes, nothing else is signed
+          for file in work/challenge-*.txt; do
+            [ -e "$file" ] || continue
+            name=$(basename "$file")
+            if [ "$(wc -c < "$file")" -gt 1024 ] || [ "$(wc -l < "$file")" -ne 5 ] \
+              || ! sed -n '1p' "$file" | grep -qx 'CreativeERP add-on store: proof of possession' \
+              || ! sed -n '2p' "$file" | grep -Eqx 'Account: [a-z0-9-]{3,40}' \
+              || ! sed -n '3p' "$file" | grep -Eqx 'Certificate: [0-9A-Fa-f]{64}' \
+              || ! sed -n '4p' "$file" | grep -Eqx 'Issued: [0-9T:.+-]{20,40}' \
+              || ! sed -n '5p' "$file" | grep -Eqx 'Challenge: [0-9a-f]{64}'; then
+              echo "::error::$name is not a proof of possession of the add-on store; it is not signed."
+              exit 1
+            fi
+            .tools/creativeerp-addon-sign sign-file "$file" --output "$file.p7s" "${signer[@]}" "${thumbprint[@]}"
+            .tools/creativeerp-addon-sign verify-file "$file" --signature "$file.p7s" "${thumbprint[@]}"
+            gh release upload "$RELEASE" "$file.p7s" --repo "$GITHUB_REPOSITORY" --clobber
+            echo "- \`$name.p7s\`: the proof of possession for $(sed -n '2p' "$file")" >> "$GITHUB_STEP_SUMMARY"
+          done
