@@ -125,3 +125,28 @@ workflow signs as before.
 - A key described in `catalogue.json` and also published in the store stops the run: each key belongs to one place.
 - `.gitignore` lists what `store-sync.cs` writes in the workspace (`catalogue.merged.json`, `store-state/`, `private/`,
   `previous/`, `key-changes/store-*.zip`).
+
+### CreativeERP's own add-ons: signing for the store
+
+CreativeERP's own add-ons go through the store like any publisher's: the store's account `creativeerp` publishes them,
+signed with the CreativeERP certificate in Azure Key Vault, the key this catalogue signs with. The workflow **Sign for the
+store** (`.github/workflows/sign-for-store.yml`, started by hand on `main`) signs them where the key is; it uses the
+federated credential, the secret and the variables of the workflow *Publish*, and nothing changes in Azure.
+
+1. Create a **draft** release with the unsigned packages:
+   `gh release create store-2027-01-15 --draft --title "For the store 2027-01-15" --repo creativeerp/creativeerp-catalogue <files>`.
+2. Actions → **Sign for the store** → Run workflow on `main`, with the release's tag. Every unsigned package is validated
+   as the store validates an upload (`--strict`), signed and written back to the draft release; the run's summary shows
+   the reports and the SHA-256 of each signed package.
+3. Download the signed packages and upload them on the store's website in the account `creativeerp`.
+4. Leave the release a draft, or delete it. The workflow *Publish* leaves drafts out; the packages reach the catalogue
+   from the store, and a package signed by the catalogue's own key is listed as it is, without a countersignature. A
+   **published** release would put them into the catalogue a second time and stop the run, so the workflow refuses a
+   release that is no draft.
+
+The same workflow signs the **proof of possession** the store asks for when the certificate is registered in the
+account: attach the file `challenge-<…>.txt` downloaded from the store, unchanged, to a draft release and run the
+workflow; it adds `challenge-<…>.txt.p7s`. Only a file with exactly the five lines of the store's challenge is signed.
+
+Once an add-on is published through the store, its key leaves `catalogue.json` and the releases that held its packages
+become drafts: each key belongs to one place.
